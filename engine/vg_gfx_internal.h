@@ -8,6 +8,7 @@
 #define VG_GFX_INTERNAL_H
 
 #include "vg_gfx.h"
+#include "vg_gpu.h"
 
 typedef struct vg_gfx_state {
     vg_surface *t;
@@ -15,9 +16,32 @@ typedef struct vg_gfx_state {
     float sx, sy;       /* virtual → pixel */
     int tx, ty;         /* translation, virtual units */
     int cx0, cy0, cx1, cy1; /* clip, pixels, half-open */
+    uint32_t desat;         /* 0..256: pending grade desaturation (hardware targets) */
 } vg_gfx_state;
 
 extern vg_gfx_state vg__g;
+
+/* Installed hardware rasteriser (vg_gpu.h), or NULL. */
+extern const vg_gpu *vg__gpu;
+/* True when the bound target lives in video memory. */
+#define VG__GPU_TARGET (vg__g.t && vg__g.t->gpu)
+
+/* Colour as submitted to the hardware rasteriser: desaturated in advance when
+ * a vg_fx_grade_begin() is pending (desaturation is linear, so doing it per
+ * vertex equals doing it per pixel afterwards). */
+static inline vg_color vg__gc(vg_color c)
+{
+    uint32_t d = vg__g.desat, r, g, b, l;
+    if (!d) return c;
+    r = (c >> 16) & 0xFFu;
+    g = (c >> 8) & 0xFFu;
+    b = c & 0xFFu;
+    l = (r * 77u + g * 150u + b * 29u) >> 8;
+    r = (r * (256u - d) + l * d) >> 8;
+    g = (g * (256u - d) + l * d) >> 8;
+    b = (b * (256u - d) + l * d) >> 8;
+    return (c & 0xFF000000u) | (r << 16) | (g << 8) | b;
+}
 
 /* Alpha 0..255 → 0..256 so that 255 maps to a full copy. */
 static inline uint32_t vg__a256(uint32_t a) { return a + (a >> 7); }

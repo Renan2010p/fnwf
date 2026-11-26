@@ -4,6 +4,7 @@
  * FNWF Classic — the vg_app contract: start-up, frame loop, state machine.
  */
 #include "fnwf.h"
+#include "vg_gpu.h"
 #include "fnwf_night.h"
 #include "fnwf_ui.h"
 
@@ -114,7 +115,7 @@ bool vg_app_init(const vg_app_desc *d)
     vg_log("FNWF Classic %s — Vigia %s on %s, canvas %dx%d", FNWF_VERSION, VG_VERSION_STRING, FG->platform, d->canvas_w,
            d->canvas_h);
 
-    if (!vg_surface_alloc(&FG->canvas, &FG->perm, d->canvas_w, d->canvas_h)) return false;
+    if (!vg_surface_alloc_target(&FG->canvas, &FG->perm, d->canvas_w, d->canvas_h)) return false;
     vg_target(&FG->canvas, VW, VH);
     vg_clear(VG_BLACK);
     vg_input_init(d->canvas_w, d->canvas_h, VW, VH);

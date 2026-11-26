@@ -305,6 +305,18 @@ static void draw_glyph(const vg_glyph *g, float px, float py, float kx, float ky
     int32_t mult = (int32_t)(255.0f * k / pds * 256.0f / (float)(1 + softness));
     uint32_t ca = VG_A(c);
     int cx0 = VG_MAX(x0, G.cx0), cx1 = VG_MIN(x1, G.cx1);
+    if (VG__GPU_TARGET) {
+        vg_vec2 q[4];
+        float w = (float)g->w * kx, h = (float)g->h * ky;
+        q[0].x = q[2].x = px;
+        q[1].x = q[3].x = px + w;
+        q[0].y = q[1].y = py;
+        q[2].y = q[3].y = py + h;
+        (void)weight;
+        (void)softness;
+        vg__gpu->glyph(f, q, g->x, g->y, g->x + g->w, g->y + g->h, (kx + ky) * 0.5f, vg__gc(c));
+        return;
+    }
     int cy0 = VG_MAX(y0, G.cy0), cy1 = VG_MIN(y1, G.cy1);
     for (int y = cy0; y < cy1; y++) {
         uint32_t *row = G.t->px + y * G.t->stride;
@@ -407,16 +419,21 @@ void vg_text_rot(const char *s, int x, int y, int size, float angle, vg_color c,
             float minx = 1e9f, miny = 1e9f, maxx = -1e9f, maxy = -1e9f;
             float scale = k * (G.sx + G.sy) * 0.5f;
             int32_t mult = (int32_t)(255.0f * scale / pds * 256.0f);
+            vg_vec2 q[4];
             for (int i = 0; i < 4; i++) {
                 float qx = lx + ((i & 1) ? gw : 0.0f), qy = ly + ((i & 2) ? gh : 0.0f);
                 float rx = ((float)x + (float)G.tx + qx * cs - qy * sn) * G.sx;
                 float ry = ((float)y + (float)G.ty + qx * sn + qy * cs) * G.sy;
+                q[i].x = rx;
+                q[i].y = ry;
                 if (rx < minx) minx = rx;
                 if (ry < miny) miny = ry;
                 if (rx > maxx) maxx = rx;
                 if (ry > maxy) maxy = ry;
             }
-            {
+            if (VG__GPU_TARGET) {
+                if (ca) vg__gpu->glyph(g_font, q, g->x, g->y, g->x + g->w, g->y + g->h, scale, vg__gc(c));
+            } else {
                 int x0 = VG_MAX(vg__floor_to_int(minx), G.cx0), x1 = VG_MIN(vg__floor_to_int(maxx) + 1, G.cx1);
                 int y0 = VG_MAX(vg__floor_to_int(miny), G.cy0), y1 = VG_MIN(vg__floor_to_int(maxy) + 1, G.cy1);
                 for (int py = y0; py < y1; py++) {

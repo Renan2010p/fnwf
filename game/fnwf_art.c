@@ -16,6 +16,7 @@ typedef struct ctx {
     bool flip;
     bool eyes_only;
     float hx, hy;      /* head offset (twitch / bob) */
+    float stride;      /* -1..1 leg swing while walking */
 } ctx;
 
 /* ── Local-space helpers ────────────────────────────────────────────── */
@@ -207,17 +208,17 @@ static void draw_cedro(ctx *c, fnwf_pose pose)
     bool awake = pose != POSE_SLUMP;
     shadow(c, 30);
     /* legs and shoes */
-    limb(c, -10, 70, -11, 95, 11, CEDRO_SUIT_D);
-    limb(c, 10, 70, 11, 95, 11, CEDRO_SUIT_D);
-    ell(c, -12, 97, 8, 3.2f, VG_RGB(18, 16, 18));
-    ell(c, 12, 97, 8, 3.2f, VG_RGB(18, 16, 18));
+    limb(c, -10, 70, -11 + c->stride * 6, 95, 11, CEDRO_SUIT_D);
+    limb(c, 10, 70, 11 - c->stride * 6, 95, 11, CEDRO_SUIT_D);
+    ell(c, -12 + c->stride * 6, 97, 8, 3.2f, VG_RGB(18, 16, 18));
+    ell(c, 12 - c->stride * 6, 97, 8, 3.2f, VG_RGB(18, 16, 18));
     /* arms behind the jacket edges */
-    limb(c, -26, 40, -32, 61, 10, CEDRO_SUIT_D);
-    limb(c, -32, 61, -29, 74, 9, CEDRO_SUIT_D);
-    limb(c, 26, 40, 32, 61, 10, CEDRO_SUIT_D);
-    limb(c, 32, 61, 29, 74, 9, CEDRO_SUIT_D);
-    ell(c, -29, 77, 6, 5, CEDRO_FUR);
-    ell(c, 29, 77, 6, 5, CEDRO_FUR);
+    limb(c, -26, 40, -32 - c->stride * 3, 61, 10, CEDRO_SUIT_D);
+    limb(c, -32 - c->stride * 3, 61, -29 - c->stride * 5, 74, 9, CEDRO_SUIT_D);
+    limb(c, 26, 40, 32 + c->stride * 3, 61, 10, CEDRO_SUIT_D);
+    limb(c, 32 + c->stride * 3, 61, 29 + c->stride * 5, 74, 9, CEDRO_SUIT_D);
+    ell(c, -29 - c->stride * 5, 77, 6, 5, CEDRO_FUR);
+    ell(c, 29 + c->stride * 5, 77, 6, 5, CEDRO_FUR);
     /* jacket */
     POLY(c, CEDRO_SUIT, {-27, 36}, {27, 36}, {23, 74}, {-23, 74});
     if (!c->eyes_only) {
@@ -296,12 +297,12 @@ static void draw_eser(ctx *c, fnwf_pose pose)
 {
     bool awake = pose != POSE_SLUMP;
     shadow(c, 24);
-    limb(c, -9, 66, -10, 95, 10, ESER_BLACK);
-    limb(c, 9, 66, 10, 95, 10, ESER_BLUE);
-    ell(c, -9.5f, 81, 4, 3, ESER_METAL);
-    ell(c, 9.5f, 81, 4, 3, ESER_METAL);
-    ell(c, -11, 97, 8, 3.4f, VG_RGB(20, 20, 24));
-    ell(c, 11, 97, 8, 3.4f, VG_RGB(24, 36, 90));
+    limb(c, -9, 66, -10 + c->stride * 6, 95, 10, ESER_BLACK);
+    limb(c, 9, 66, 10 - c->stride * 6, 95, 10, ESER_BLUE);
+    ell(c, -9.5f + c->stride * 3, 81, 4, 3, ESER_METAL);
+    ell(c, 9.5f - c->stride * 3, 81, 4, 3, ESER_METAL);
+    ell(c, -11 + c->stride * 6, 97, 8, 3.4f, VG_RGB(20, 20, 24));
+    ell(c, 11 - c->stride * 6, 97, 8, 3.4f, VG_RGB(24, 36, 90));
     POLY(c, VG_RGB(52, 56, 64), {-14, 61}, {14, 61}, {13, 70}, {-13, 70});
     /* arms: left hangs, right points down at you */
     limb(c, -27, 40, -31, 59, 8, ESER_BLACK);
@@ -415,11 +416,13 @@ static void draw_alice(ctx *c, fnwf_pose pose)
     shadow(c, 20);
     /* striped stockings */
     for (int side = -1; side <= 1; side += 2) {
+        float sw = -(float)side * c->stride * 5.0f; /* swing grows toward the foot */
         for (int k = 0; k < 6; k++) {
             float v0 = 70.0f + (float)k * 4.2f;
-            limb(c, (float)side * 6.0f, v0, (float)side * 6.5f, v0 + 4.0f, 5, (k & 1) ? ALICE_DRESS : VG_RGB(240, 236, 244));
+            float a = sw * (float)k / 6.0f, b = sw * (float)(k + 1) / 6.0f;
+            limb(c, (float)side * 6.0f + a, v0, (float)side * 6.5f + b, v0 + 4.0f, 5, (k & 1) ? ALICE_DRESS : VG_RGB(240, 236, 244));
         }
-        ell(c, (float)side * 7.0f, 97, 5, 3, VG_RGB(24, 18, 26));
+        ell(c, (float)side * 7.0f + sw, 97, 5, 3, VG_RGB(24, 18, 26));
     }
     /* long arms */
     limb(c, -11, 42, -22, 60, 4.5f, ALICE_SKIN);
@@ -541,8 +544,8 @@ static void draw_renan(ctx *c)
 {
     const vg_color skin = VG_RGB(214, 170, 130), shirt = VG_RGB(52, 82, 150), cap = VG_RGB(28, 40, 86);
     shadow(c, 20);
-    limb(c, -7, 68, -8, 95, 8, VG_RGB(30, 32, 40));
-    limb(c, 7, 68, 8, 95, 8, VG_RGB(30, 32, 40));
+    limb(c, -7, 68, -8 + c->stride * 5, 95, 8, VG_RGB(30, 32, 40));
+    limb(c, 7, 68, 8 - c->stride * 5, 95, 8, VG_RGB(30, 32, 40));
     limb(c, -17, 40, -21, 70, 7, shirt);
     limb(c, 17, 40, 21, 70, 7, shirt);
     ell(c, -21, 72, 3.6f, 3.6f, skin);
@@ -572,6 +575,14 @@ static void draw_with(fnwf_char who, fnwf_pose pose, ctx *c, const fnwf_look *lo
     c->shear = 0.0f;
     c->hx = 0.0f;
     c->hy = vg_sinf(c->t * 1.3f) * 0.4f;
+    c->stride = 0.0f;
+    if (pose == POSE_WALK) {
+        /* heavy animatronic gait: legs swing, body bobs and sways */
+        c->stride = vg_sinf(c->t * 6.5f);
+        c->shear = 0.02f * c->stride;
+        c->top += vg_absf(c->stride) * -1.4f * c->s;
+        c->hx = c->stride * 0.8f;
+    }
     if (look && look->twitch > 0.0f) {
         float k = look->twitch;
         c->hx += vg_sinf(c->t * 41.0f) * 1.6f * k;
@@ -581,7 +592,7 @@ static void draw_with(fnwf_char who, fnwf_pose pose, ctx *c, const fnwf_look *lo
     case CHAR_CEDRO: draw_cedro(c, pose); break;
     case CHAR_ESER: draw_eser(c, pose); break;
     case CHAR_ALICE: draw_alice(c, pose); break;
-    case CHAR_SONK: draw_sonk(c, pose); break;
+    case CHAR_SONK: draw_sonk(c, pose == POSE_WALK ? POSE_RUN : pose); break;
     default: draw_renan(c); break;
     }
 }

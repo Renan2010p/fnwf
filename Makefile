@@ -7,6 +7,8 @@
 #   make headless        no window / no audio  → build/fnwf-headless
 #   make test            unit + smoke tests
 #   make check-freestanding   proves the core only needs mem* from outside
+#   make ps2             PlayStation 2 ELF     → build/ps2/fnwf.elf (needs ps2dev)
+#   make ps2-run         boots it in PCSX2
 #   make DEBUG=1         assertions + debug info
 #   make CC=clang        any C99 compiler
 #
@@ -39,7 +41,7 @@ CORE_OBJ   := $(patsubst %.c,$(BUILD)/core/%.o,$(CORE_SRC))
 SDL2_CFLAGS ?= $(shell sdl2-config --cflags 2>/dev/null || pkg-config --cflags sdl2 2>/dev/null)
 SDL2_LIBS   ?= $(shell sdl2-config --libs 2>/dev/null || pkg-config --libs sdl2 2>/dev/null)
 
-.PHONY: all sdl2 headless test check-freestanding clean run
+.PHONY: all sdl2 headless test check-freestanding clean run ps2 ps2-run
 
 all: sdl2
 
@@ -72,6 +74,12 @@ check-freestanding: $(CORE_OBJ)
 
 run: $(BUILD)/fnwf
 	$(BUILD)/fnwf
+
+ps2:
+	$(MAKE) -f platform/ps2/Makefile BUILD=$(BUILD)/ps2
+
+ps2-run:
+	$(MAKE) -f platform/ps2/Makefile BUILD=$(BUILD)/ps2 run
 
 clean:
 	rm -rf $(BUILD)

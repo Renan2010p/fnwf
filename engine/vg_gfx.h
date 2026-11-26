@@ -49,7 +49,9 @@ vg_color vg_mix(vg_color a, vg_color b, float t);
 typedef struct vg_surface {
     int w, h;
     int stride; /* in pixels */
-    uint32_t *px;
+    uint32_t *px; /* NULL for a hardware target (see vg_gpu.h) */
+    void *gpu;    /* backend handle of a hardware target */
+    uint32_t gen; /* bumped whenever the CPU draws into the surface */
 } vg_surface;
 
 typedef struct vg_image {
@@ -156,6 +158,10 @@ void vg_fx_scanlines(int x, int y, int w, int h, int alpha);
 void vg_fx_vignette(float strength, vg_color c);
 /* Blends `c` over everything with its alpha. */
 void vg_fx_tint(vg_color c);
+/* Announces a vg_fx_grade() with this desaturation over what is drawn next.
+ * Optional, but a hardware target (vg_gpu.h) can only desaturate colours as
+ * they are drawn, so without it the grade there is not desaturated. */
+void vg_fx_grade_begin(float desaturate);
 /* Mixes the area toward greyscale by `amount` and multiplies by `grade`. */
 void vg_fx_grade(int x, int y, int w, int h, float desaturate, vg_color grade, float contrast);
 /* Horizontal row jitter (VHS tear) on the given band. */

@@ -165,6 +165,7 @@ static void news_draw(void)
         vg_memset(&look, 0, sizeof look);
         look.light = 0.8f;
         look.t = 3.0f;
+        vg_fx_grade_begin(1.0f);
         vg_rect_fill(px, py, pw, ph, VG_RGB(60, 58, 54));
         vg_clip(px, py, pw, ph);
         fnwf_draw_head(won ? CHAR_RENAN : (FG->args.killer >= 0 && FG->args.killer < 4 ? (fnwf_char)FG->args.killer : CHAR_CEDRO), px,

@@ -110,6 +110,150 @@ static void place(const room *r, fnwf_char who, fnwf_pose pose, float u, float d
     fnwf_draw_char(who, pose, px, py, height_at(r, d, scale), look);
 }
 
+
+/* ── Actors: where each animatronic stands, and how it walks in and out ── */
+
+#define WALK_OUT 1.6f       /* seconds walking out of the room it left */
+#define WALK_IN_DELAY 0.5f  /* before it shows up in the next room */
+#define WALK_IN 2.0f        /* seconds walking to its spot */
+
+typedef struct spot {
+    float u, d, scale;
+} spot;
+
+static spot mk(float u, float d, float scale)
+{
+    spot s;
+    s.u = u;
+    s.d = d;
+    s.scale = scale;
+    return s;
+}
+
+/* Resting place of each character in each room. */
+static spot rest_spot(fnwf_cam cam, int who)
+{
+    static const float t[CAM_COUNT][3][3] = {
+        /* Cedro              Eser                 Alice */
+        {{0.0f, 0.24f, 1.05f}, {0.55f, 0.18f, 1.0f}, {-0.55f, 0.18f, 0.95f}}, /* stage */
+        {{-0.3f, 0.55f, 1.0f}, {0.35f, 0.45f, 0.95f}, {0.05f, 0.25f, 0.9f}},  /* dining */
+        {{0.45f, 0.62f, 1.05f}, {-0.2f, 0.5f, 1.0f}, {0.0f, 0.4f, 0.95f}},    /* backstage */
+        {{0.0f, 0.5f, 1.0f}, {0.0f, 0.5f, 1.0f}, {0.0f, 0.5f, 1.0f}},         /* cove (Sonk only) */
+        {{-0.2f, 0.6f, 1.0f}, {0.2f, 0.55f, 1.0f}, {0.4f, 0.35f, 0.95f}},     /* west hall */
+        {{0.1f, 0.78f, 1.0f}, {-0.2f, 0.75f, 1.0f}, {0.0f, 0.7f, 0.95f}},     /* west corner */
+        {{0.2f, 0.5f, 1.05f}, {-0.2f, 0.55f, 1.0f}, {0.0f, 0.5f, 0.95f}},     /* supply */
+        {{-0.2f, 0.6f, 1.0f}, {0.2f, 0.55f, 1.0f}, {-0.4f, 0.35f, 0.95f}},    /* east hall */
+        {{-0.2f, 0.78f, 1.0f}, {0.1f, 0.75f, 1.0f}, {0.0f, 0.7f, 0.95f}},     /* east corner */
+        {{0.0f, 0.5f, 1.0f}, {0.0f, 0.5f, 1.0f}, {0.0f, 0.5f, 1.0f}},         /* vent */
+    };
+    return mk(t[cam][who][0], t[cam][who][1], t[cam][who][2]);
+}
+
+static bool is_west(fnwf_loc l) { return l == LOC_WEST_HALL || l == LOC_WEST_CORNER || l == LOC_LEFT_DOOR || l == LOC_SUPPLY; }
+static bool is_east(fnwf_loc l) { return l == LOC_EAST_HALL || l == LOC_EAST_CORNER || l == LOC_RIGHT_DOOR; }
+
+/* Where in `cam`'s picture someone enters from / leaves toward `other`. */
+static spot door_spot(fnwf_cam cam, fnwf_loc other)
+{
+    switch (cam) {
+    case CAM_STAGE: return mk(1.45f, 0.35f, 1.0f); /* off stage right, to the dining area */
+    case CAM_DINING:
+        if (other == LOC_STAGE) return mk(0.0f, 0.0f, 1.0f);
+        if (other == LOC_BACKSTAGE) return mk(-1.0f, 0.12f, 1.0f);
+        if (other == LOC_SUPPLY) return mk(-1.45f, 0.75f, 1.0f);
+        if (is_west(other)) return mk(-1.45f, 0.55f, 1.0f);
+        if (is_east(other)) return mk(1.45f, 0.55f, 1.0f);
+        return mk(0.0f, 0.0f, 1.0f);
+    case CAM_BACKSTAGE: return mk(-0.85f, 0.05f, 1.0f);
+    case CAM_WEST_HALL:
+    case CAM_EAST_HALL: {
+        bool west = cam == CAM_WEST_HALL;
+        if (other == LOC_WEST_CORNER || other == LOC_EAST_CORNER) return mk(0.0f, 1.4f, 1.0f); /* past the camera */
+        if (other == LOC_SUPPLY) return mk(-1.45f, 0.45f, 1.0f);
+        if (other == LOC_VENT) return mk(west ? 0.9f : -0.9f, 0.15f, 1.0f);
+        return mk(0.0f, 0.0f, 1.0f); /* far end, toward the dining area */
+    }
+    case CAM_WEST_CORNER:
+    case CAM_EAST_CORNER:
+        if (other == LOC_LEFT_DOOR || other == LOC_RIGHT_DOOR) return mk(0.0f, 0.02f, 1.0f); /* the office door */
+        return mk(cam == CAM_WEST_CORNER ? -1.45f : 1.45f, 0.6f, 1.0f);
+    case CAM_SUPPLY: return mk(-1.45f, 0.7f, 1.0f);
+    default: return mk(0.0f, 0.0f, 1.0f);
+    }
+}
+
+typedef struct actor {
+    int who;
+    fnwf_pose pose;
+    spot at;
+} actor;
+
+static spot lerp_spot(spot a, spot b, float t)
+{
+    return mk(a.u + (b.u - a.u) * t, a.d + (b.d - a.d) * t, a.scale + (b.scale - a.scale) * t);
+}
+
+/* Who is visible in `cam` right now, including anyone walking in or out. */
+static int gather_actors(const fnwf_night *n, fnwf_cam cam, actor *out)
+{
+    int k = 0;
+    for (int i = 0; i < 3; i++) {
+        const fnwf_bot *b = &n->ai.bots[i];
+        if (!b->active) {
+            if (cam == CAM_STAGE) {
+                out[k].who = i;
+                out[k].pose = POSE_SLUMP;
+                out[k].at = rest_spot(cam, i);
+                k++;
+            }
+            continue;
+        }
+        if (b->attacking) continue;
+        if ((int)b->pos == (int)cam) {
+            if ((int)b->prev != (int)cam && b->transit < WALK_IN_DELAY + WALK_IN) {
+                float p;
+                if (b->transit < WALK_IN_DELAY) continue; /* still on the way */
+                p = vg_ease_in_out((b->transit - WALK_IN_DELAY) / WALK_IN);
+                out[k].pose = POSE_WALK;
+                out[k].at = lerp_spot(door_spot(cam, b->prev), rest_spot(cam, i), p);
+            } else {
+                out[k].pose = POSE_STAND;
+                out[k].at = rest_spot(cam, i);
+            }
+            out[k].who = i;
+            k++;
+        } else if ((int)b->prev == (int)cam && b->transit < WALK_OUT) {
+            float p = vg_ease_in_out(b->transit / WALK_OUT);
+            out[k].who = i;
+            out[k].pose = POSE_WALK;
+            out[k].at = lerp_spot(rest_spot(cam, i), door_spot(cam, b->pos), p);
+            k++;
+        }
+    }
+    /* far to near */
+    for (int i = 1; i < k; i++) {
+        actor v = out[i];
+        int j = i - 1;
+        while (j >= 0 && out[j].at.d > v.at.d) {
+            out[j + 1] = out[j];
+            j--;
+        }
+        out[j + 1] = v;
+    }
+    return k;
+}
+
+static void draw_actors(const room *r, const fnwf_night *n, fnwf_cam cam, const fnwf_look *look)
+{
+    actor list[6];
+    int k = gather_actors(n, cam, list);
+    for (int i = 0; i < k; i++) {
+        fnwf_look l = *look;
+        if (list[i].pose == POSE_WALK) l.t = n->fx_t + (float)list[i].who * 0.7f;
+        place(r, (fnwf_char)list[i].who, list[i].pose, list[i].at.u, list[i].at.d, list[i].at.scale, &l);
+    }
+}
+
 static void ceiling_lamp(int x, int y, int w, float bright, float t)
 {
     vg_rect_fill(x - w / 2, y, w, 6, VG_RGB(60, 60, 64));
@@ -135,9 +279,7 @@ static void look_init(fnwf_look *l, const fnwf_night *n, float light)
     l->light = light;
 }
 
-static bool bot_active(const fnwf_night *n, int i) { return n->ai.bots[i].active; }
-
-static void draw_stage(const fnwf_night *n, uint32_t mask, int x, int y, int w, int h)
+static void draw_stage(const fnwf_night *n, int x, int y, int w, int h)
 {
     room r = room_box(x, y, w, h, 0.18f, 0.12f, 0.64f, 0.5f, VG_RGB(56, 30, 40), VG_RGB(60, 40, 30), VG_RGB(20, 14, 18));
     fnwf_look look;
@@ -168,12 +310,10 @@ static void draw_stage(const fnwf_night *n, uint32_t mask, int x, int y, int w, 
     /* spotlights */
     vg_glow(r.bx + r.bw / 2, r.by + r.bh - 40, 380, 220, VG_RGBA(255, 220, 170, 50), true);
     look_init(&look, n, 0.85f);
-    if (mask & (1u << CHAR_ALICE)) place(&r, CHAR_ALICE, bot_active(n, CHAR_ALICE) ? POSE_STAND : POSE_SLUMP, -0.55f, 0.18f, 0.95f, &look);
-    if (mask & (1u << CHAR_ESER)) place(&r, CHAR_ESER, bot_active(n, CHAR_ESER) ? POSE_STAND : POSE_SLUMP, 0.55f, 0.18f, 1.0f, &look);
-    if (mask & (1u << CHAR_CEDRO)) place(&r, CHAR_CEDRO, bot_active(n, CHAR_CEDRO) ? POSE_STAND : POSE_SLUMP, 0.0f, 0.24f, 1.05f, &look);
+    draw_actors(&r, n, CAM_STAGE, &look);
 }
 
-static void draw_dining(const fnwf_night *n, uint32_t mask, int x, int y, int w, int h)
+static void draw_dining(const fnwf_night *n, int x, int y, int w, int h)
 {
     room r = room_box(x, y, w, h, 0.3f, 0.2f, 0.4f, 0.36f, VG_RGB(52, 48, 60), VG_RGB(40, 36, 36), VG_RGB(18, 16, 22));
     fnwf_look look;
@@ -210,9 +350,7 @@ static void draw_dining(const fnwf_night *n, uint32_t mask, int x, int y, int w,
         }
     }
     look_init(&look, n, 0.6f);
-    if (mask & (1u << CHAR_ALICE)) place(&r, CHAR_ALICE, POSE_STAND, 0.05f, 0.25f, 0.9f, &look);
-    if (mask & (1u << CHAR_ESER)) place(&r, CHAR_ESER, POSE_STAND, 0.35f, 0.45f, 0.95f, &look);
-    if (mask & (1u << CHAR_CEDRO)) place(&r, CHAR_CEDRO, POSE_STAND, -0.3f, 0.55f, 1.0f, &look);
+    draw_actors(&r, n, CAM_DINING, &look);
 }
 
 static void spare_head(int cx, int cy, int r, vg_color c, float t)
@@ -224,7 +362,7 @@ static void spare_head(int cx, int cy, int r, vg_color c, float t)
     VG_UNUSED(t);
 }
 
-static void draw_backstage(const fnwf_night *n, uint32_t mask, int x, int y, int w, int h)
+static void draw_backstage(const fnwf_night *n, int x, int y, int w, int h)
 {
     room r = room_box(x, y, w, h, 0.25f, 0.15f, 0.5f, 0.48f, VG_RGB(40, 38, 46), VG_RGB(34, 30, 30), VG_RGB(14, 12, 16));
     fnwf_look look;
@@ -249,7 +387,7 @@ static void draw_backstage(const fnwf_night *n, uint32_t mask, int x, int y, int
     vg_circle_fill(r.bx + r.bw / 2, r.y + 96, 8, bulb > 0.5f ? VG_RGB(255, 240, 200) : VG_RGB(60, 56, 50));
     if (bulb > 0.5f) vg_glow(r.bx + r.bw / 2, r.y + 120, 420, 320, VG_RGBA(255, 230, 180, 60), true);
     look_init(&look, n, 0.55f * bulb + 0.08f);
-    if (mask & (1u << CHAR_CEDRO)) place(&r, CHAR_CEDRO, POSE_STAND, 0.45f, 0.62f, 1.05f, &look);
+    draw_actors(&r, n, CAM_BACKSTAGE, &look);
 }
 
 static void draw_cove(const fnwf_night *n, int x, int y, int w, int h)
@@ -295,7 +433,7 @@ static void draw_cove(const fnwf_night *n, int x, int y, int w, int h)
     }
 }
 
-static void draw_hall_cam(const fnwf_night *n, uint32_t mask, fnwf_cam cam, int x, int y, int w, int h)
+static void draw_hall_cam(const fnwf_night *n, fnwf_cam cam, int x, int y, int w, int h)
 {
     bool west = cam == CAM_WEST_HALL;
     room r = room_box(x, y, w, h, 0.4f, 0.28f, 0.2f, 0.3f, VG_RGB(44, 40, 50), VG_RGB(30, 28, 28), VG_RGB(14, 12, 16));
@@ -325,12 +463,10 @@ static void draw_hall_cam(const fnwf_night *n, uint32_t mask, fnwf_cam cam, int 
         float p = vg_saturate(n->ai.sonk.run_timer / vg_maxf(0.1f, n->ai.sonk.run_duration));
         place(&r, CHAR_SONK, POSE_RUN, -0.1f, 0.1f + p * 0.85f, 1.0f, &look);
     }
-    if (mask & (1u << CHAR_ALICE)) place(&r, CHAR_ALICE, POSE_STAND, west ? 0.4f : -0.4f, 0.35f, 0.95f, &look);
-    if (mask & (1u << CHAR_ESER)) place(&r, CHAR_ESER, POSE_STAND, 0.2f, 0.55f, 1.0f, &look);
-    if (mask & (1u << CHAR_CEDRO)) place(&r, CHAR_CEDRO, POSE_STAND, -0.2f, 0.6f, 1.0f, &look);
+    draw_actors(&r, n, cam, &look);
 }
 
-static void draw_corner_cam(const fnwf_night *n, uint32_t mask, fnwf_cam cam, int x, int y, int w, int h)
+static void draw_corner_cam(const fnwf_night *n, fnwf_cam cam, int x, int y, int w, int h)
 {
     bool west = cam == CAM_WEST_CORNER;
     room r = room_box(x, y, w, h, west ? 0.55f : 0.15f, 0.2f, 0.3f, 0.5f, VG_RGB(40, 36, 46), VG_RGB(28, 26, 26), VG_RGB(12, 10, 14));
@@ -352,11 +488,10 @@ static void draw_corner_cam(const fnwf_night *n, uint32_t mask, fnwf_cam cam, in
     vg_circle_fill(west ? r.x + 105 : r.x + r.w - 115, r.y + 232, 18, west ? VG_RGB(140, 90, 50) : VG_RGB(50, 80, 200));
     look_init(&look, n, 0.45f * fl + 0.1f);
     look.twitch = 0.3f;
-    if (mask & (1u << CHAR_ESER)) place(&r, CHAR_ESER, POSE_STAND, west ? -0.2f : 0.1f, 0.75f, 1.0f, &look);
-    if (mask & (1u << CHAR_CEDRO)) place(&r, CHAR_CEDRO, POSE_STAND, west ? 0.1f : -0.2f, 0.78f, 1.0f, &look);
+    draw_actors(&r, n, cam, &look);
 }
 
-static void draw_supply(const fnwf_night *n, uint32_t mask, int x, int y, int w, int h)
+static void draw_supply(const fnwf_night *n, int x, int y, int w, int h)
 {
     room r = room_box(x, y, w, h, 0.3f, 0.12f, 0.4f, 0.6f, VG_RGB(46, 44, 40), VG_RGB(32, 30, 28), VG_RGB(14, 14, 14));
     fnwf_look look;
@@ -377,10 +512,10 @@ static void draw_supply(const fnwf_night *n, uint32_t mask, int x, int y, int w,
     vg_rect_fill(r.x + 190, r.y + r.h - 120, 110, 12, VG_RGB(150, 140, 30));
     ceiling_lamp(r.bx + r.bw / 2, r.y + 20, 80, 0.4f * flicker(n->fx_t, 7.0f), n->fx_t);
     look_init(&look, n, 0.45f);
-    if (mask & (1u << CHAR_CEDRO)) place(&r, CHAR_CEDRO, POSE_STAND, 0.2f, 0.5f, 1.05f, &look);
+    draw_actors(&r, n, CAM_SUPPLY, &look);
 }
 
-static void draw_vent_cam(const fnwf_night *n, uint32_t mask, int x, int y, int w, int h)
+static void draw_vent_cam(const fnwf_night *n, int x, int y, int w, int h)
 {
     int cx = x + w / 2, cy = y + h / 2;
     fnwf_look look;
@@ -400,24 +535,43 @@ static void draw_vent_cam(const fnwf_night *n, uint32_t mask, int x, int y, int 
     vg_line(x + w, y + h, cx, cy, VG_RGB(30, 32, 36));
     look_init(&look, n, 0.5f);
     look.twitch = 0.5f;
-    if (mask & (1u << CHAR_ALICE)) fnwf_draw_char(CHAR_ALICE, POSE_CRAWL, cx, cy + h / 3, h * 2 / 3, &look);
+    {
+        const fnwf_bot *a = &n->ai.bots[CHAR_ALICE];
+        float size = -1.0f, drop = 0.0f;
+        if (a->active && a->pos == LOC_VENT) {
+            /* crawling toward the camera from deep in the duct */
+            float p = a->prev != LOC_VENT && a->transit < WALK_IN_DELAY + WALK_IN
+                          ? vg_ease_in_out(vg_saturate((a->transit - WALK_IN_DELAY) / WALK_IN))
+                          : 1.0f;
+            if (a->transit >= WALK_IN_DELAY || a->prev == LOC_VENT) size = 0.12f + 0.88f * p;
+            drop = -0.25f * (1.0f - p);
+        } else if (a->active && a->prev == LOC_VENT && a->transit < WALK_OUT) {
+            /* passing under the camera, on her way to your office */
+            float p = vg_ease_in_out(a->transit / WALK_OUT);
+            size = 1.0f + 1.3f * p;
+            drop = 0.9f * p;
+        }
+        if (size > 0.0f) {
+            look.t = n->fx_t * 1.6f;
+            fnwf_draw_char(CHAR_ALICE, POSE_CRAWL, cx, cy + h / 3 + (int)(drop * (float)h), (int)((float)(h * 2 / 3) * size), &look);
+        }
+    }
 }
 
 void fnwf_room_draw(fnwf_cam cam, const fnwf_night *n, int x, int y, int w, int h)
 {
-    uint32_t mask = fnwf_ai_on_cam(&n->ai, cam);
     vg_clip(x, y, w, h);
     switch (cam) {
-    case CAM_STAGE: draw_stage(n, mask, x, y, w, h); break;
-    case CAM_DINING: draw_dining(n, mask, x, y, w, h); break;
-    case CAM_BACKSTAGE: draw_backstage(n, mask, x, y, w, h); break;
+    case CAM_STAGE: draw_stage(n, x, y, w, h); break;
+    case CAM_DINING: draw_dining(n, x, y, w, h); break;
+    case CAM_BACKSTAGE: draw_backstage(n, x, y, w, h); break;
     case CAM_COVE: draw_cove(n, x, y, w, h); break;
     case CAM_WEST_HALL:
-    case CAM_EAST_HALL: draw_hall_cam(n, mask, cam, x, y, w, h); break;
+    case CAM_EAST_HALL: draw_hall_cam(n, cam, x, y, w, h); break;
     case CAM_WEST_CORNER:
-    case CAM_EAST_CORNER: draw_corner_cam(n, mask, cam, x, y, w, h); break;
-    case CAM_SUPPLY: draw_supply(n, mask, x, y, w, h); break;
-    case CAM_VENT: draw_vent_cam(n, mask, x, y, w, h); break;
+    case CAM_EAST_CORNER: draw_corner_cam(n, cam, x, y, w, h); break;
+    case CAM_SUPPLY: draw_supply(n, x, y, w, h); break;
+    case CAM_VENT: draw_vent_cam(n, x, y, w, h); break;
     default: break;
     }
     vg_clip_reset();
@@ -485,6 +639,7 @@ void fnwf_monitor_draw(const fnwf_night *n)
         vg_translate(tx, ty);
         return;
     }
+    vg_fx_grade_begin(0.45f);
     fnwf_room_draw(n->cam, n, 0, 0, VW, VH);
     /* night-vision grade */
     vg_fx_grade(0, 0, VW, VH, 0.45f, VG_RGB(196, 236, 206), 1.12f);

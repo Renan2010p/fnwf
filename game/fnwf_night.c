@@ -60,7 +60,10 @@ void fnwf_night_restore(fnwf_night *n, const fnwf_suspend *s)
     n->oxygen = s->oxygen;
     n->ai.sonk.stage = s->sonk_stage;
     n->ai.sonk.knocks = s->sonk_knocks;
-    for (int i = 0; i < 3; i++) n->ai.bots[i].pos = s->pos[i];
+    for (int i = 0; i < 3; i++) {
+        n->ai.bots[i].pos = s->pos[i];
+        n->ai.bots[i].prev = s->pos[i];
+    }
 }
 
 void fnwf_night_capture(const fnwf_night *n, fnwf_suspend *s)
@@ -304,7 +307,6 @@ static void ai_events(fnwf_night *n)
             }
             if ((e->to == LOC_LEFT_DOOR && n->light[SIDE_L]) || (e->to == LOC_RIGHT_DOOR && n->light[SIDE_R]))
                 fnwf_sfx(SFX_STINGER, 1.0f, pan);
-            if (n->mon_open && (int)e->from == (int)n->cam) n->cam_static = 0.45f; /* the feed glitches */
         } break;
         case AIE_SONK_RUN: fnwf_sfx(SFX_RUN, 1.0f, -0.8f); break;
         case AIE_SONK_KNOCK:

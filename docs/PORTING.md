@@ -23,6 +23,16 @@ Notes:
 - Only `float` is used in hot paths (good for single-precision FPUs).
 - The game never uses threads; audio is pushed from the main loop.
 
+Hardware rendering (optional):
+- When the CPU cannot afford to render and upload a full framebuffer every
+  frame, install a `vg_gpu` (`engine/vg_gpu.h`) before `vg_app_init()`. The
+  canvas and the office panorama then become video-memory targets and every
+  drawing call on them is forwarded to the backend in target pixels; baking
+  (art, the static panorama) still runs on the CPU. `vg_app_frame()` still
+  returns the canvas, but its `px` is NULL: the backend has already drawn it.
+- `platform/ps2/ps2_gs.c` is the reference backend (PS2 Graphics Synthesizer,
+  through gsKit): ~8 fps in software, 60 fps on the GS.
+
 `platform/sdl2/main_sdl2.c` is the reference implementation and already covers
 every console with an SDL2 port (Switch, Vita, Wii U, PS4/PS5 homebrew, ...).
 `platform/headless/main_headless.c` is the smallest possible host.

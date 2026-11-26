@@ -7,8 +7,13 @@
 #include "vg_math.h"
 
 vg_gfx_state vg__g;
+const vg_gpu *vg__gpu;
 
 #define G vg__g
+#define GPU VG__GPU_TARGET
+
+void vg_gpu_install(const vg_gpu *gpu) { vg__gpu = gpu; }
+const vg_gpu *vg_gpu_installed(void) { return vg__gpu; }
 
 /* ── Colours ────────────────────────────────────────────────────────── */
 
@@ -35,14 +40,50 @@ bool vg_surface_alloc(vg_surface *s, vg_arena *arena, int w, int h)
     s->w = w;
     s->h = h;
     s->stride = w;
+    s->gpu = NULL;
+    s->gen = 0;
     s->px = VG_NEW_ARRAY(arena, uint32_t, (size_t)w * (size_t)h);
     return s->px != NULL;
+}
+
+bool vg_surface_alloc_target(vg_surface *s, vg_arena *arena, int w, int h)
+{
+    if (!vg__gpu) return vg_surface_alloc(s, arena, w, h);
+    s->w = w;
+    s->h = h;
+    s->stride = w;
+    s->px = NULL;
+    s->gpu = NULL;
+    s->gen = 0;
+    return vg__gpu->target_alloc(s, w, h) && s->gpu != NULL;
+}
+
+void vg_surface_restore(vg_surface *dst, const vg_surface *src, int x0, int y0, int x1, int y1)
+{
+    if (src->gpu) return; /* reading a target back is not supported */
+    x0 = VG_MAX(x0, 0);
+    y0 = VG_MAX(y0, 0);
+    x1 = VG_MIN(x1, VG_MIN(dst->w, src->w));
+    y1 = VG_MIN(y1, VG_MIN(dst->h, src->h));
+    if (x1 <= x0 || y1 <= y0) return;
+    if (dst->gpu) {
+        vg__gpu->restore(dst, src, x0, y0, x1, y1);
+        return;
+    }
+    dst->gen++;
+    for (int y = y0; y < y1; y++)
+        vg_memcpy(dst->px + y * dst->stride + x0, src->px + y * src->stride + x0, (size_t)(x1 - x0) * 4u);
 }
 
 void vg_surface_copy(vg_surface *dst, const vg_surface *src)
 {
     int h = VG_MIN(dst->h, src->h);
     int w = VG_MIN(dst->w, src->w);
+    if (dst->gpu || src->gpu) {
+        vg_surface_restore(dst, src, 0, 0, w, h);
+        return;
+    }
+    dst->gen++;
     if (dst->stride == src->stride && w == dst->w && w == src->w) {
         vg_memcpy(dst->px, src->px, (size_t)w * (size_t)h * 4u);
         return;
@@ -70,6 +111,11 @@ void vg_target(vg_surface *s, int vw, int vh)
     G.sy = (float)s->h / (float)vh;
     G.tx = 0;
     G.ty = 0;
+    G.desat = 0;
+    if (s->gpu)
+        vg__gpu->bind(s);
+    else
+        s->gen++; /* anything cached from its pixels is now stale */
     vg_clip_reset();
 }
 
@@ -95,6 +141,7 @@ void vg_clip_reset(void)
     G.cy0 = 0;
     G.cx1 = G.t ? G.t->w : 0;
     G.cy1 = G.t ? G.t->h : 0;
+    if (GPU) vg__gpu->clip(G.cx0, G.cy0, G.cx1, G.cy1);
 }
 
 void vg_clip(int x, int y, int w, int h)
@@ -105,6 +152,7 @@ void vg_clip(int x, int y, int w, int h)
     G.cy0 = VG_CLAMP(y0, 0, G.t->h);
     G.cx1 = VG_CLAMP(x1, G.cx0, G.t->w);
     G.cy1 = VG_CLAMP(y1, G.cy0, G.t->h);
+    if (GPU) vg__gpu->clip(G.cx0, G.cy0, G.cx1, G.cy1);
 }
 
 int vg_px_x(int vx) { return vg__px((float)vx, G.sx, G.tx); }
@@ -123,6 +171,10 @@ static void span(int y, int x0, int x1, vg_color c)
     if (x0 < G.cx0) x0 = G.cx0;
     if (x1 > G.cx1) x1 = G.cx1;
     if (x0 >= x1 || a == 0) return;
+    if (GPU) {
+        vg__gpu->rect(x0, y, x1, y + 1, vg__gc(c));
+        return;
+    }
     row = G.t->px + y * G.t->stride;
     if (a == 255) {
         uint32_t v = c | 0xFF000000u;
@@ -137,6 +189,10 @@ static void plot(int x, int y, vg_color c)
 {
     uint32_t *p;
     if (x < G.cx0 || x >= G.cx1 || y < G.cy0 || y >= G.cy1) return;
+    if (GPU) {
+        if (VG_A(c)) vg__gpu->rect(x, y, x + 1, y + 1, vg__gc(c));
+        return;
+    }
     p = G.t->px + y * G.t->stride + x;
     *p = vg__blend(*p, c, vg__a256(VG_A(c)));
 }
@@ -145,6 +201,10 @@ static void plot(int x, int y, vg_color c)
 
 void vg_clear(vg_color c)
 {
+    if (GPU) {
+        vg__gpu->rect(G.cx0, G.cy0, G.cx1, G.cy1, vg__gc(c) | 0xFF000000u);
+        return;
+    }
     for (int y = G.cy0; y < G.cy1; y++) {
         uint32_t *row = G.t->px + y * G.t->stride;
         for (int x = G.cx0; x < G.cx1; x++) row[x] = c | 0xFF000000u;
@@ -161,6 +221,10 @@ void vg_rect_fill(int x, int y, int w, int h, vg_color c)
     y1 = vg__px((float)(y + h), G.sy, G.ty);
     if (x1 == x0) x1 = x0 + 1; /* never let a thin rect vanish at low res */
     if (y1 == y0) y1 = y0 + 1;
+    if (GPU) {
+        if (VG_A(c)) vg__gpu->rect(x0, y0, x1, y1, vg__gc(c));
+        return;
+    }
     for (int yy = VG_MAX(y0, G.cy0); yy < VG_MIN(y1, G.cy1); yy++) span(yy, x0, x1, c);
 }
 
@@ -183,6 +247,17 @@ void vg_rect_line(int x, int y, int w, int h, vg_color c)
     int x0 = vg__px((float)x, G.sx, G.tx), y0 = vg__px((float)y, G.sy, G.ty);
     int x1 = vg__px((float)(x + w), G.sx, G.tx) - 1, y1 = vg__px((float)(y + h), G.sy, G.ty) - 1;
     if (x1 < x0 || y1 < y0) return;
+    if (GPU) {
+        if (!VG_A(c)) return;
+        c = vg__gc(c);
+        vg__gpu->rect(x0, y0, x1 + 1, y0 + 1, c);
+        if (y1 != y0) vg__gpu->rect(x0, y1, x1 + 1, y1 + 1, c);
+        if (y1 - y0 > 1) {
+            vg__gpu->rect(x0, y0 + 1, x0 + 1, y1, c);
+            if (x1 != x0) vg__gpu->rect(x1, y0 + 1, x1 + 1, y1, c);
+        }
+        return;
+    }
     span(y0, x0, x1 + 1, c);
     if (y1 != y0) span(y1, x0, x1 + 1, c);
     for (int yy = y0 + 1; yy < y1; yy++) {
@@ -197,6 +272,10 @@ void vg_gradient_v(int x, int y, int w, int h, vg_color top, vg_color bottom)
     int x1 = vg__px((float)(x + w), G.sx, G.tx), y1 = vg__px((float)(y + h), G.sy, G.ty);
     int n = y1 - y0;
     if (n <= 0) return;
+    if (GPU) {
+        vg__gpu->gradient(x0, y0, x1, y1, vg__gc(top), vg__gc(top), vg__gc(bottom), vg__gc(bottom));
+        return;
+    }
     for (int yy = VG_MAX(y0, G.cy0); yy < VG_MIN(y1, G.cy1); yy++) {
         float t = (float)(yy - y0) / (float)(n > 1 ? n - 1 : 1);
         span(yy, x0, x1, vg_mix(top, bottom, t));
@@ -209,6 +288,10 @@ void vg_gradient_h(int x, int y, int w, int h, vg_color left, vg_color right)
     int x1 = vg__px((float)(x + w), G.sx, G.tx), y1 = vg__px((float)(y + h), G.sy, G.ty);
     int n = x1 - x0;
     if (n <= 0) return;
+    if (GPU) {
+        vg__gpu->gradient(x0, y0, x1, y1, vg__gc(left), vg__gc(right), vg__gc(left), vg__gc(right));
+        return;
+    }
     for (int xx = VG_MAX(x0, G.cx0); xx < VG_MIN(x1, G.cx1); xx++) {
         float t = (float)(xx - x0) / (float)(n > 1 ? n - 1 : 1);
         vg_color c = vg_mix(left, right, t);
@@ -225,6 +308,10 @@ void vg_line(int vx0, int vy0, int vx1, int vy1, vg_color c)
     int stx = x0 < x1 ? 1 : -1, sty = y0 < y1 ? 1 : -1;
     int err = dx + dy;
     int guard = 0;
+    if (GPU) {
+        if (VG_A(c)) vg__gpu->line(x0, y0, x1, y1, vg__gc(c));
+        return;
+    }
     for (;;) {
         plot(x0, y0, c);
         if ((x0 == x1 && y0 == y1) || ++guard > 16384) break;
@@ -377,6 +464,10 @@ void vg_glow(int cx, int cy, int rx, int ry, vg_color c, bool additive)
     uint32_t amax = VG_A(c);
     uint16_t lut[257];
     if (prx < 1.0f || pry < 1.0f || amax == 0) return;
+    if (GPU) {
+        vg__gpu->glow(pcx, pcy, prx, pry, vg__gc(c), additive);
+        return;
+    }
     /* alpha for t = 0..1 in 1/256 steps: (1 - t)^2 falloff */
     for (int i = 0; i <= 256; i++) {
         uint32_t f = (uint32_t)(256 - i);
@@ -476,7 +567,7 @@ void vg_image_draw(const vg_image *img, int x, int y, int w, int h, const vg_bli
     uint32_t tr = 256, tg = 256, tb = 256, ta = 256;
     bool plain;
 
-    if (!img || !img->px || w <= 0 || h <= 0) return;
+    if (!img || !img->px || w <= 0 || h <= 0 || GPU) return; /* no image path on hardware targets (unused) */
     src.x = 0;
     src.y = 0;
     src.w = img->w;
@@ -564,7 +655,7 @@ void vg_image_draw_rot(const vg_image *img, int cx, int cy, int w, int h, float 
 {
     float pcx = ((float)(cx + G.tx)) * G.sx, pcy = ((float)(cy + G.ty)) * G.sy;
     float pw = (float)w * G.sx, ph = (float)h * G.sy;
-    if (!img || !img->px || pw < 1.0f || ph < 1.0f) return;
+    if (!img || !img->px || pw < 1.0f || ph < 1.0f || GPU) return;
     {
     float cs = vg_cosf(angle), sn = vg_sinf(angle);
     float ext_x = (vg_absf(cs) * pw + vg_absf(sn) * ph) * 0.5f;
@@ -630,6 +721,10 @@ void vg_fx_noise(int x, int y, int w, int h, float amount, uint32_t seed)
     uint32_t ox = seed & 255u, oy = (seed >> 8) & 255u;
     if (a == 0) return;
     px_rect(x, y, w, h, &x0, &y0, &x1, &y1);
+    if (GPU) {
+        if (x1 > x0 && y1 > y0) vg__gpu->noise(x0, y0, x1, y1, a, ox, oy);
+        return;
+    }
     for (int yy = y0; yy < y1; yy++) {
         uint32_t *row = G.t->px + yy * G.t->stride;
         const uint8_t *trow = tex + (((uint32_t)yy + oy) & 255u) * 256u;
@@ -648,6 +743,10 @@ void vg_fx_scanlines(int x, int y, int w, int h, int alpha)
     int per = scan_period();
     uint32_t keep = 256u - vg__a256((uint32_t)VG_CLAMP(alpha, 0, 255));
     px_rect(x, y, w, h, &x0, &y0, &x1, &y1);
+    if (GPU) {
+        if (x1 > x0 && y1 > y0 && keep < 256u) vg__gpu->scanlines(x0, y0, x1, y1, per, keep);
+        return;
+    }
     for (int yy = y0; yy < y1; yy++) {
         uint32_t *row;
         if (yy % per != 0) continue;
@@ -665,6 +764,10 @@ void vg_fx_tint(vg_color c)
 {
     uint32_t a = vg__a256(VG_A(c));
     if (a == 0) return;
+    if (GPU) {
+        vg__gpu->rect(G.cx0, G.cy0, G.cx1, G.cy1, vg__gc(c));
+        return;
+    }
     for (int yy = G.cy0; yy < G.cy1; yy++) {
         uint32_t *row = G.t->px + yy * G.t->stride;
         for (int xx = G.cx0; xx < G.cx1; xx++) row[xx] = vg__blend(row[xx], c, a);
@@ -687,6 +790,13 @@ void vg_fx_post(const vg_post *p)
     uint32_t ox = p->seed & 255u, oy = (p->seed >> 8) & 255u;
     int x0 = G.cx0, x1 = VG_MIN(G.cx1, 4096);
 
+    if (GPU) {
+        if (tint_a) vg_fx_tint(p->tint);
+        if (vs) vg__gpu->vignette(vg_saturate(p->vignette));
+        if (p->scanline_alpha > 0) vg__gpu->scanlines(G.cx0, G.cy0, G.cx1, G.cy1, per, scan_keep);
+        if (noise_a) vg__gpu->noise(G.cx0, G.cy0, G.cx1, G.cy1, noise_a, ox, oy);
+        return;
+    }
     if (!g_vig_sq[512]) {
         for (uint32_t i = 0; i <= 512u; i++) g_vig_sq[i] = (uint16_t)VG_MIN(i * i >> 8, 1024u);
     }
@@ -728,6 +838,12 @@ void vg_fx_vignette(float strength, vg_color c)
     vg_fx_post(&p);
 }
 
+void vg_fx_grade_begin(float desaturate)
+{
+    /* only hardware targets need the colours desaturated up front */
+    G.desat = GPU ? (uint32_t)(vg_saturate(desaturate) * 256.0f) : 0u;
+}
+
 void vg_fx_grade(int x, int y, int w, int h, float desaturate, vg_color grade, float contrast)
 {
     /* grade + contrast are per-channel curves: bake them into tables */
@@ -736,6 +852,14 @@ void vg_fx_grade(int x, int y, int w, int h, float desaturate, vg_color grade, f
     int ds = (int)(vg_saturate(desaturate) * 256.0f);
     int gm[3];
     int ct = (int)(contrast * 256.0f);
+    if (GPU) {
+        /* whatever vg_fx_grade_begin() already applied is not done twice */
+        float left = vg_saturate(desaturate) - (float)G.desat / 256.0f;
+        G.desat = 0;
+        px_rect(x, y, w, h, &x0, &y0, &x1, &y1);
+        if (x1 > x0 && y1 > y0) vg__gpu->grade(x0, y0, x1, y1, left > 0.004f ? left : 0.0f, grade, contrast);
+        return;
+    }
     gm[0] = (int)VG_R(grade) + 1;
     gm[1] = (int)VG_G(grade) + 1;
     gm[2] = (int)VG_B(grade) + 1;
@@ -767,9 +891,13 @@ void vg_fx_tear(int y, int h, int max_shift, uint32_t seed)
     static uint32_t tmp[4096];
     px_rect(0, y, G.vw, h, &x0, &y0, &x1, &y1);
     if (ms <= 0 || x1 - x0 > 4096) return;
+    if (GPU) {
+        if (y1 > y0) vg__gpu->tear(x0, y0, x1, y1, ms, seed);
+        return;
+    }
     for (int yy = y0; yy < y1; yy++) {
         uint32_t *row = G.t->px + yy * G.t->stride;
-        int shift = (int)(vg_hash32(seed + (uint32_t)(yy / 3)) % (uint32_t)(2 * ms + 1)) - ms;
+        int shift = vg_tear_shift(seed, yy, ms);
         int n = x1 - x0;
         if (!shift) continue;
         vg_memcpy(tmp, row + x0, (size_t)n * 4u);
@@ -820,6 +948,17 @@ void vg_cylinder_draw(const vg_cylinder *c, const vg_surface *src, vg_surface *d
     int32_t half_src = (int32_t)(src->h << 15);
     int half_dst = h / 2;
     int maxu = src->w - 1, maxv = src->h - 1;
+    if (dst->gpu) {
+        if (!src->gpu) return; /* the panorama must be a target too */
+        vg__gpu->bind(dst);
+        vg__gpu->clip(0, 0, dst->w, dst->h);
+        vg__gpu->cylinder(c, src, pan, bilinear);
+        if (GPU) { /* back to whatever was bound */
+            vg__gpu->bind(G.t);
+            vg__gpu->clip(G.cx0, G.cy0, G.cx1, G.cy1);
+        }
+        return;
+    }
     for (int x = 0; x < w; x++) {
         int32_t uf = centre + c->col_u[x];
         int u = (int)(uf >> 16);

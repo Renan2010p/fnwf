@@ -32,6 +32,19 @@ make check-freestanding        # proves the core only needs mem* from outside
 Options: `build/fnwf --canvas 960x540` (internal resolution), `--fullscreen`,
 `--software`, `--boot night:3` (jump straight to a night).
 
+### PlayStation 2
+
+```sh
+# ps2dev toolchain (ps2sdk + gsKit) in /usr/local/ps2dev, or set PS2DEV
+make ps2                       # → build/ps2/fnwf.elf (uLaunchELF, OPL, PCSX2)
+make ps2-run                   # boots it in PCSX2 (flatpak)
+```
+
+On the PS2 the Graphics Synthesizer draws the game (`platform/ps2/ps2_gs.c`),
+at 60 fps. Hold **△** while the game starts to switch between 480i (any TV)
+and 480p (component cable); the choice is saved on memory card 1, next to the
+saves in `mc0:/FNWF/`.
+
 ## Controls
 
 | Action | Keyboard / mouse | Gamepad |
@@ -51,7 +64,7 @@ Options: `build/fnwf --canvas 960x540` (internal resolution), `--fullscreen`,
 ```
 engine/     Vigia — freestanding C99 engine (renderer, font, mixer, input, math, saves)
 game/       FNWF Classic — rules, AI, art, sound synthesis, screens (game/states/)
-platform/   sdl2/ (desktop + consoles with SDL2), headless/ (tests)
+platform/   sdl2/ (desktop + consoles with SDL2), ps2/ (PlayStation 2, gsKit), headless/ (tests)
 tests/      unit tests and smoke tests
 scripts/    check_freestanding.sh
 ```

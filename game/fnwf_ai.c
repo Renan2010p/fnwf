@@ -41,6 +41,8 @@ void fnwf_ai_init(fnwf_ai *ai, int night, const int *custom)
         b->who = (fnwf_char)i;
         b->ai = levels[i];
         b->pos = LOC_STAGE;
+        b->prev = LOC_STAGE;
+        b->transit = 99.0f;
         b->active = levels[i] > 0;
         b->any_door = secret && i != CHAR_ALICE;
         b->move_interval = interval;
@@ -78,6 +80,8 @@ static void move_to(fnwf_ai *ai, fnwf_bot *b, fnwf_loc to)
 {
     fnwf_loc from = b->pos;
     b->pos = to;
+    b->prev = from;
+    b->transit = 0.0f;
     b->stare_timer = 0.0f;
     if (from != to) emit(ai, AIE_MOVED, b->who, from, to);
 }
@@ -86,6 +90,7 @@ static void bot_update(fnwf_ai *ai, fnwf_bot *b, vg_rng *rng, float dt, bool lef
                        bool mask_on)
 {
     if (!b->active || b->attacking) return;
+    b->transit += dt;
 
     /* Alice in the office vent: she stares, and only the mask saves you. */
     if (b->pos == LOC_OFFICE_VENT) {

@@ -11,6 +11,7 @@
  */
 #include "fnwf_night.h"
 #include "fnwf_ui.h"
+#include "vg_gpu.h"
 
 /* Layout, in panorama coordinates (same as the original game). */
 #define BW_L 400
@@ -66,8 +67,7 @@ static void restore_rect(vg_rect r)
     float sx = (float)O.pw / 1280.0f, sy = (float)O.ph / 720.0f;
     int x0 = VG_CLAMP((int)((float)r.x * sx), 0, O.pw), x1 = VG_CLAMP((int)((float)(r.x + r.w) * sx) + 1, 0, O.pw);
     int y0 = VG_CLAMP((int)((float)r.y * sy), 0, O.ph), y1 = VG_CLAMP((int)((float)(r.y + r.h) * sy) + 1, 0, O.ph);
-    for (int y = y0; y < y1; y++)
-        vg_memcpy(O.dyn.px + y * O.dyn.stride + x0, O.stat.px + y * O.stat.stride + x0, (size_t)(x1 - x0) * 4u);
+    vg_surface_restore(&O.dyn, &O.stat, x0, y0, x1, y1);
 }
 
 /* ── helpers ────────────────────────────────────────────────────────── */
@@ -372,7 +372,7 @@ bool fnwf_office_init(vg_arena *arena, int canvas_w, int canvas_h, bool hq)
     g_canvas_h = canvas_h;
     /* allocate for the largest configuration so quality can change live */
     if (!vg_surface_alloc(&O.stat, arena, max_w, canvas_h)) return false;
-    if (!vg_surface_alloc(&O.dyn, arena, max_w, canvas_h)) return false;
+    if (!vg_surface_alloc_target(&O.dyn, arena, max_w, canvas_h)) return false;
     O.cyl.col_u = VG_NEW_ARRAY(arena, int32_t, canvas_w);
     O.cyl.col_k = VG_NEW_ARRAY(arena, int32_t, canvas_w);
     if (!O.cyl.col_u || !O.cyl.col_k) return false;

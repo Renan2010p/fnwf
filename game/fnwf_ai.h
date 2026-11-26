@@ -44,6 +44,8 @@ typedef struct fnwf_bot {
     float move_interval;
     float stare_timer; /* time spent at a door / in the office vent */
     float max_stare;
+    fnwf_loc prev;     /* where the last move started (for the walk animation) */
+    float transit;     /* seconds since the last move */
 } fnwf_bot;
 
 typedef struct fnwf_sonk {

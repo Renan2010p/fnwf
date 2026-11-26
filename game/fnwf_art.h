@@ -18,7 +18,8 @@ typedef enum fnwf_pose {
     POSE_STAND = 0,
     POSE_RUN,   /* Sonk sprinting */
     POSE_CRAWL, /* Alice in the ducts, coming at the viewer */
-    POSE_SLUMP  /* deactivated on stage: head down, eyes off */
+    POSE_SLUMP, /* deactivated on stage: head down, eyes off */
+    POSE_WALK   /* walking between rooms */
 } fnwf_pose;
 
 typedef struct fnwf_look {
