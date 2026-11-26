@@ -1,0 +1,9 @@
+build/
+*.o
+*.a
+*.d
+*.ppm
+*.wav
+*.tmp
+gmon.out
+perf.data*
